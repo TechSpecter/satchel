@@ -27,6 +27,22 @@ Any other file that already exists and differs is overwritten only if you answer
 
 After install, every time: run `sh .satchel/check.sh` in the target. It should print `check: OK`.
 
+## Repos that already have their own setup
+
+If the repo has its own agents, skills or rule files, install assesses it first: what you have, what has the same name, what you lack, whether a `PreToolUse` hook exists, and which option it recommends. Nothing is written until you choose. A repo with only an `AGENTS.md` is treated as plain.
+
+| Choice | What happens |
+|---|---|
+| 1. Keep (default, also when there is no answer) | Nothing is written |
+| 2. Replace (type `replace`) | Your agents, roles, skills and rules move to `.satchel/backup-<time>/`, then the full install runs. Your `AGENTS.md` text and settings stay. Refused while those files have uncommitted changes |
+| 3. Combine | Yours stay. Adds the method skills you lack (you can leave some out), a short skill list in `AGENTS.md`, the scripts, and, if you say `y`, the hook entry in `.claude/settings.json`. No satchel roles or rules |
+
+For scripts: `sh install.sh --mode keep|replace|combine <repo>`. A re-run keeps the mode it used.
+
+**Merging the overlaps.** The installer cannot compare two sets of instructions, so combine writes `.satchel/adopt/MERGE.md` with satchel's originals beside it. Tell your agent: *"Follow .satchel/adopt/MERGE.md."* It compares each pair, proposes keep, merge, add or skip, waits for your approval, applies it in your repo's layout and runs your repo's checks.
+
+**To undo a replace,** run the removal steps in scenario 6 and then `cp -R .satchel/backup-<time>/. .`. **To undo the hook entry,** delete it from `.claude/settings.json`, or restore the `.bak` file.
+
 ## Scenarios
 
 ### 1. Learn a public repo (explain the architecture and draw diagrams)

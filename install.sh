@@ -1,13 +1,22 @@
 #!/bin/sh
 # satchel install: copy the kit into a target repo (a clone, an existing project or a new one),
 # then generate the adapters for Claude Code, Copilot, Codex, OpenCode and Antigravity.
-# Usage: sh install.sh [target-dir]    (no argument: asks for the path)
+# Usage: sh install.sh [--mode keep|replace|combine] [target-dir]    (no argument: asks for the path)
+# A repo that already has agents, skills or rules is assessed first, and you choose:
+#   keep     write nothing (the default when there is no answer)
+#   replace  move yours to .satchel/backup-<time>/, then install everything
+#   combine  keep yours, add only the skills you lack, and write a merge brief for the overlaps
 # Idempotent. If a file exists and differs, asks (y/N on stdin) and backs it up first.
 # AGENTS.md is merged, not replaced: satchel's rules live in a marked block.
 # Anything it does is printed. Removal: delete the paths listed in <target>/.satchel/manifest.
 set -u
 
 SRC=$(cd "$(dirname "$0")" && pwd)
+mode=
+if [ "${1:-}" = "--mode" ]; then
+  mode=${2:-}; shift; [ $# -gt 0 ] && shift
+  case $mode in keep|replace|combine) ;; *) echo "usage: --mode keep|replace|combine" >&2; exit 1 ;; esac
+fi
 target=${1:-}
 if [ -z "$target" ]; then
   printf 'Path of the repo to install satchel into (cloned, existing or new): '
@@ -49,10 +58,102 @@ put() { # source-relative-path destination-relative-path
   fi
 }
 
+# Assessment. Only a repo that has never had satchel is assessed; a re-run keeps its recorded mode.
+AGENTDIRS='.claude/agents .claude/skills .claude/rules .agents/agents .agents/roles .agents/skills .agents/rules .codex/agents .opencode/agents .github/agents'
+theirs() { # their agent files, one "dir/name" per line
+  for d in $AGENTDIRS; do
+    for e in "$T/$d"/*; do [ -e "$e" ] || [ -L "$e" ] || continue; echo "$d/${e##*/}"; done
+  done
+}
+names() { # kind (agents|roles|skills|rules) -> unique names, without extensions
+  theirs | grep "/$1/" | sed 's|.*/||; s|\.agent\.md$||; s|\.md$||; s|\.toml$||' | sort -u | tr '\n' ' '
+}
+kit() { for e in "$SRC/.agents/$1"/*; do n=${e##*/}; echo "${n%.md}"; done; }
+assess() {
+  have=" $(names agents)$(names roles)$(names skills)"
+  same=; new_skills=; new_roles=
+  for n in $(kit skills); do case $have in *" $n "*) same="$same $n" ;; *) new_skills="$new_skills $n" ;; esac; done
+  for n in $(kit agents); do case $have in *" $n "*) same="$same $n" ;; *) new_roles="$new_roles $n" ;; esac; done
+  guard=no; grep -q PreToolUse "$T/.claude/settings.json" 2>/dev/null && guard=yes
+  echo "This repo already has an agent setup. Nothing has been written yet."
+  # shellcheck disable=SC2046 # one name per line
+  echo "  your agents and roles:  $(printf '%s\n' $(names agents) $(names roles) | sort -u | tr '\n' ' ')"
+  echo "  your skills:            $(names skills)"
+  echo "  your rule files:        $(names rules)"
+  echo "  your AGENTS.md:         $([ -f "$T/AGENTS.md" ] && echo "$(wc -l < "$T/AGENTS.md" | tr -d ' ') lines" || echo none)"
+  echo "  your PreToolUse hook in .claude/settings.json: $guard"
+  echo "  same name in both:      ${same:- none}"
+  echo "  skills you lack:        ${new_skills:- none}"
+  echo "  roles you lack:         ${new_roles:- none}"
+  # shellcheck disable=SC2086 # one name per line
+  if [ "$(printf '%s\n' $have | sed '/^$/d' | sort -u | wc -l)" -le 1 ]; then
+    echo "Recommended: 2 (replace). Your setup is one item or less, so there is little to merge."
+  else
+    echo "Recommended: 3 (combine). You have a working setup; replacing it would lose rules written for this repo, and keeping only it misses the skills listed above."
+  fi
+}
+SKIP=
+if [ -f "$T/.satchel/mode" ]; then
+  mode=$(cat "$T/.satchel/mode")
+elif [ -f "$T/.satchel/manifest" ]; then
+  mode=full
+elif [ -n "$(theirs)" ]; then
+  assess
+  if [ -z "$mode" ]; then
+    printf 'Choose: 1) keep yours, write nothing  2) replace with satchel (yours is backed up)  3) combine  [1] '
+    read -r ans || ans=1
+    case $ans in
+      2) printf 'Type replace to move your agents, skills and rules into a backup folder: '
+         read -r ans || ans=; [ "$ans" = replace ] && mode=replace || mode=keep ;;
+      3) mode=combine
+         printf 'Skills to leave out, separated by spaces (Enter for none): '
+         read -r SKIP || SKIP= ;;
+      *) mode=keep ;;
+    esac
+  fi
+  [ "$mode" != keep ] || { echo "kept yours: nothing was written"; rm -f "$list" "$kept"; exit 0; }
+  if [ "$mode" = replace ]; then
+    # shellcheck disable=SC2086 # one path per word
+    if [ -n "$(git -C "$T" status --porcelain -- $AGENTDIRS 2>/dev/null)" ]; then
+      echo "NEEDS ACTION: commit or stash your changes to the agent files first; nothing was written" >&2; exit 1
+    fi
+    for d in $AGENTDIRS; do
+      [ -d "$T/$d" ] || continue
+      mkdir -p "$T/.satchel/backup-$stamp/${d%/*}"
+      mv "$T/$d" "$T/.satchel/backup-$stamp/$d"; echo "backed up   $d -> .satchel/backup-$stamp/$d"
+    done
+    echo "note: tests that check your old agent files will now fail; the backup has the originals"
+    replaced=1
+  fi
+else
+  [ "$mode" != keep ] || { echo "kept yours: nothing was written"; rm -f "$list" "$kept"; exit 0; }
+  mode=full
+fi
+[ "$mode" != replace ] || mode=full
+
 # AGENTS.md: satchel owns only the marked block; text outside it (e.g. "## This repo") is yours.
 BEGIN='<!-- satchel:begin (managed by satchel install.sh; edit outside this block) -->'
 blk=$(mktemp)
-{ echo "$BEGIN"; cat "$SRC/AGENTS.md"; echo '<!-- satchel:end -->'; } > "$blk"
+use() { grep "^| \`$1\` |" "$SRC/AGENTS.md" | awk -F'|' '{ print $3 }'; }
+wanted() { # the skills this install adds
+  for n in $(kit skills); do
+    case " $SKIP " in *" $n "*) continue ;; esac
+    if [ "$mode" = combine ]; then
+      if [ -f "$T/.satchel/skills" ]; then grep -qx "$n" "$T/.satchel/skills" || continue
+      elif [ -e "$T/.agents/skills/$n" ] || [ -e "$T/.claude/skills/$n" ]; then continue; fi
+    fi
+    echo "$n"
+  done
+}
+if [ "$mode" = combine ]; then
+  add=$(wanted)
+  # shellcheck disable=SC2016 # the backticks are literal Markdown table cells
+  { echo "$BEGIN"; printf '## Extra skills (from satchel)\n\nThe rules above stay in charge. Read a skill before doing that kind of work.\n\n| Skill | File | Use it when |\n|---|---|---|\n'
+    for n in $add; do printf '| `%s` | [`.agents/skills/%s/SKILL.md`](.agents/skills/%s/SKILL.md) |%s|\n' "$n" "$n" "$n" "$(use "$n")"; done
+    echo '<!-- satchel:end -->'; } > "$blk"
+else
+  { echo "$BEGIN"; cat "$SRC/AGENTS.md"; echo '<!-- satchel:end -->'; } > "$blk"
+fi
 A=$T/AGENTS.md
 if [ ! -e "$A" ] || cmp -s "$SRC/AGENTS.md" "$A"; then   # new, or an older satchel copy
   { printf '# AGENTS.md\n\n## This repo\n\nWhat it is: (fill in)\nRun: (fill in)  Test: (fill in)  Lint: (fill in)  Build: (fill in)\n'
@@ -69,8 +170,10 @@ elif grep -q '^<!-- satchel:begin' "$A"; then
     cp "$A" "$A.bak.$stamp"; mv "$A.new" "$A"; echo "updated     AGENTS.md (satchel block, backup: AGENTS.md.bak.$stamp)"
   fi
 else
-  printf 'AGENTS.md exists. Append the satchel rules as a marked block (your text is kept)? [y/N] '
-  read -r ans || ans=n
+  if [ "$mode" = combine ] || [ "${replaced:-0}" = 1 ]; then ans=y; else
+    printf 'AGENTS.md exists. Append the satchel rules as a marked block (your text is kept)? [y/N] '
+    read -r ans || ans=n
+  fi
   if [ "$ans" = y ]; then
     cp "$A" "$A.bak.$stamp"; { printf '\n'; cat "$blk"; } >> "$A"; echo "appended    AGENTS.md (backup: AGENTS.md.bak.$stamp)"
   else
@@ -79,7 +182,51 @@ else
   fi
 fi
 rm -f "$blk"
-for f in $(cd "$SRC" && find .agents -type f ! -name '.DS_Store' | sort); do put "$f" "$f"; done
+if [ "$mode" = combine ]; then
+  mkdir -p "$T/.satchel/adopt"
+  # shellcheck disable=SC2086 # one skill name per line
+  printf '%s\n' $add > "$T/.satchel/skills"; echo combine > "$T/.satchel/mode"
+  printf '.satchel/skills\n.satchel/mode\n' >> "$list"
+  for n in $add; do
+    for f in $(cd "$SRC" && find ".agents/skills/$n" -type f ! -name '.DS_Store' | sort); do put "$f" "$f"; done
+  done
+  for f in AGENTS.md $(cd "$SRC" && find .agents -type f -name '*.md' | sort); do put "$f" ".satchel/adopt/kit/${f#.agents/}"; done
+  cat > "$T/.satchel/adopt/MERGE.md" <<'EOF'
+# Merge brief: combine satchel with this repo's setup
+
+Your setup stays in charge. satchel's originals are in `kit/` (roles in `kit/agents/`, skills in `kit/skills/`, rules in `kit/AGENTS.md`).
+
+1. Read this repo's AGENTS.md, its agents, roles, skills and rules, and the tests that check them.
+2. For every satchel rule, role and skill, find what here does the same job, whatever it is called.
+3. Report one row per item: yours, satchel's, the real difference, and keep yours / merge / add / skip, with the reason.
+4. Wait for the owner's approval.
+5. Apply it in this repo's own layout and naming: fold the useful lines into the existing files, and add only what has no home. Never weaken an existing limit or test.
+6. Run this repo's own checks, then `sh .satchel/check.sh`, and report the real output.
+EOF
+  echo ".satchel/adopt/MERGE.md" >> "$list"
+  echo "installed   .satchel/adopt/MERGE.md (ask your agent to follow it, to merge the overlaps)"
+  S=$T/.claude/settings.json
+  if [ -f "$S" ] && ! grep -q block-destructive "$S" && command -v python3 >/dev/null 2>&1; then
+    printf 'Add the satchel command guard to your .claude/settings.json (a backup is made)? [y/N] '
+    read -r ans || ans=n
+    if [ "$ans" = y ]; then
+      cp "$S" "$S.bak.$stamp"
+      python3 -I - "$S" <<'EOF' && echo "updated     .claude/settings.json (added the guard)"
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
+    "matcher": "Bash|Write|Edit|MultiEdit",
+    "hooks": [{"type": "command", "command": 'sh "$CLAUDE_PROJECT_DIR/.satchel/block-destructive.sh"'}]})
+with open(p, "w") as f:
+    json.dump(d, f, indent=2)
+    f.write("\n")
+EOF
+    fi
+  fi
+else
+  for f in $(cd "$SRC" && find .agents -type f ! -name '.DS_Store' | sort); do put "$f" "$f"; done
+fi
 put sync.sh .satchel/sync.sh
 put check.sh .satchel/check.sh
 put hooks/block-destructive.sh .satchel/block-destructive.sh
@@ -108,7 +255,7 @@ rm -f "$list" "$list.gen" "$list.new" "$kept"
 echo "manifest    .satchel/manifest ($(wc -l < "$T/.satchel/manifest" | tr -d ' ') paths; AGENTS.md, CLAUDE.md and the hook config files are not listed, see README 'Remove')"
 # Optional: keep satchel out of git status in a repo you only study (local to this clone, not committed).
 ex=$(git -C "$T" rev-parse --git-path info/exclude 2>/dev/null) && case $ex in /*) ;; *) ex=$T/$ex ;; esac
-if [ -n "${ex:-}" ] && ! grep -q '^# satchel' "$ex" 2>/dev/null; then
+if [ "$mode" = full ] && [ "${replaced:-0}" != 1 ] && [ -n "${ex:-}" ] && ! grep -q '^# satchel' "$ex" 2>/dev/null; then
   printf 'Hide satchel files from git status in this clone only (.git/info/exclude)? Say y for a repo you only study. [y/N] '
   read -r ans || ans=n
   if [ "$ans" = y ]; then
@@ -118,7 +265,8 @@ if [ -n "${ex:-}" ] && ! grep -q '^# satchel' "$ex" 2>/dev/null; then
     echo "excluded    satchel paths in $ex (already-tracked files still show)"
   fi
 fi
-echo "next: fill in 'This repo' in AGENTS.md, review .satchel/block-destructive.sh, run: sh .satchel/check.sh"
+[ "$mode" = combine ] && echo "next: ask your agent to follow .satchel/adopt/MERGE.md, then run your repo's own checks and: sh .satchel/check.sh"
+[ "$mode" = combine ] || echo "next: fill in 'This repo' in AGENTS.md, review .satchel/block-destructive.sh, run: sh .satchel/check.sh"
 echo "      Codex: trust the project and approve the hook with /hooks. See README 'Permissions'."
 [ "$sync_status" -eq 0 ] || rc=$sync_status
 exit "$rc"

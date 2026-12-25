@@ -55,6 +55,7 @@ done
 
 agents=0
 for a in .agents/agents/*.md; do
+  [ "$(cat .satchel/mode 2>/dev/null)" = combine ] && break # satchel adds no roles there
   [ -f "$a" ] || { fail "no agents found. fix: re-run install.sh"; break; }
   mine "$a" || continue
   agents=$((agents + 1))
@@ -138,13 +139,37 @@ if [ "$KIT" = 1 ]; then # install.sh and sync.sh self-test, on throwaway targets
   # the user's own files survive an install and stay out of the manifest (which uninstall deletes)
   t=$tmp/own
   own='.claude/agents/security.md .github/agents/security.agent.md .codex/agents/security.toml .opencode/agents/security.md .agents/skills/minimal-change/SKILL.md'
-  for f in $own; do mkdir -p "$t/$(dirname "$f")"; echo MINE > "$t/$f"; done
+  mkdir "$t"; ins "$t"
+  for f in $own; do echo MINE > "$t/$f"; done
   ins "$t"
   grep -qxF .claude/agents/qa.md "$t/.satchel/manifest" || fail "install: manifest lacks a generated file. fix: check install.sh"
   for f in $own; do
     [ "$(cat "$t/$f")" = MINE ] || fail "install: overwrote the user's $f. fix: write only files with the GENERATED marker"
     ! grep -qxF "$f" "$t/.satchel/manifest" || fail "install: manifest lists the user's $f. fix: list only files satchel wrote"
   done
+  # a repo with its own setup: with no answer nothing is written
+  setup() { mkdir -p "$1/.claude/agents" "$1/.agents/skills/mine" "$1/.claude/skills"
+    echo MINE > "$1/.claude/agents/reviewer.md"; printf -- '---\nname: mine\ndescription: x\n---\n' > "$1/.agents/skills/mine/SKILL.md"
+    echo 'MY RULES' > "$1/AGENTS.md"; echo '{"hooks":{}}' > "$1/.claude/settings.json"; }
+  t=$tmp/ask; setup "$t"; cp -R "$t" "$tmp/untouched"
+  { ins "$t" && diff -r "$tmp/untouched" "$t" >/dev/null; } || fail "install: wrote to a repo with its own setup without a choice. fix: default to keep"
+  printf '2\nno\n' | sh install.sh "$t" >/dev/null 2>&1
+  diff -r "$tmp/untouched" "$t" >/dev/null || fail "install: replaced without the typed confirmation. fix: require the word replace"
+  # combine: theirs stays, satchel's missing skills and a merge brief are added, its check passes
+  t=$tmp/comb; setup "$t"; rm "$t/.claude/settings.json" # with one, the guard needs a yes (exit 1)
+  sh install.sh --mode combine "$t" </dev/null >/dev/null 2>&1 || fail "install: combine exited non-zero. fix: run it on a repo with a setup"
+  { [ "$(cat "$t/.claude/agents/reviewer.md")" = MINE ] && grep -qx 'MY RULES' "$t/AGENTS.md" &&
+    grep -q '.agents/skills/threat-model/SKILL.md' "$t/AGENTS.md" && [ -L "$t/.claude/skills/threat-model" ] &&
+    [ -f "$t/.satchel/adopt/MERGE.md" ] && [ ! -e "$t/.agents/agents" ] && [ ! -e "$t/.claude/skills/mine" ]; } ||
+    fail "install: combine changed their files or missed satchel's. fix: check the combine branch"
+  sh "$t/.satchel/check.sh" >"$tmp/tc" 2>&1 || fail "combine target fails its check: $(grep FAIL "$tmp/tc" | head -3). fix: check.sh"
+  cp "$t/AGENTS.md" "$tmp/before"; ins "$t"; cmp -s "$tmp/before" "$t/AGENTS.md" || fail "install: a re-run changed a combine AGENTS.md. fix: keep the recorded mode"
+  # replace: theirs is moved to a backup, not deleted
+  t=$tmp/repl; setup "$t"
+  sh install.sh --mode replace "$t" </dev/null >/dev/null 2>&1
+  { grep -qx MINE "$t"/.satchel/backup-*/.claude/agents/reviewer.md && grep -qx 'name: mine' "$t"/.satchel/backup-*/.agents/skills/mine/SKILL.md &&
+    grep -q GENERATED "$t/.claude/agents/reviewer.md" && grep -qx 'MY RULES' "$t/AGENTS.md" && grep -q '^<!-- satchel:begin' "$t/AGENTS.md"; } ||
+    fail "install: replace lost their files or did not install satchel. fix: check the replace branch"
   # broken AGENTS.md markers: exit non-zero and leave the file alone
   B='<!-- satchel:begin x -->'; E='<!-- satchel:end -->'; t=$tmp/md; mkdir "$t"
   for bad in "$B\nMY NOTES" "$E\n$B\nMY NOTES" "$B\n$B\n$E\nMY NOTES" "no block yet"; do

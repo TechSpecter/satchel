@@ -13,7 +13,7 @@ sh ~/Code/satchel/install.sh ~/Code/some-repo # or pass the path
 ```
 
 What install does, in order:
-1. If the folder is missing, it asks to create it. If the folder is not a git repo, it tells you (the Codex and Antigravity hooks need `git init`).
+1. If the folder is missing, it asks to create it. If the folder is not a git repo, it tells you (without git, the Codex and Antigravity hooks work only when the tool is started in the install folder).
 2. It copies `.agents/` and `.satchel/` (sync, check, hook).
 3. It handles `AGENTS.md`:
    - **No `AGENTS.md`:** creates one with an empty "This repo" section on top and the satchel rules in a marked block below it.
@@ -21,7 +21,7 @@ What install does, in order:
    - **Re-run:** replaces only the block.
 4. It runs `sync.sh` to generate the files for each tool. It never overwrites your own `CLAUDE.md`, settings or hook files; it prints `NEEDS ACTION` with the line to add instead.
 5. It offers to hide satchel from `git status` in this clone only (`.git/info/exclude`).
-6. It writes `.satchel/manifest`, the list of every file it added.
+6. It writes `.satchel/manifest`, the list of the files it added, except `AGENTS.md`, `CLAUDE.md` and the settings and hook files, which you remove by hand.
 
 Any other file that already exists and differs is overwritten only if you answer `y`, and is backed up as `<file>.bak.<time>` first.
 
@@ -102,7 +102,14 @@ Then:
 - delete any `*.bak.*` backups you no longer need;
 - remove the `# satchel` lines from `.git/info/exclude`.
 
-If `CLAUDE.md` or a settings or hook file existed before install, satchel never wrote to it. Remove only the line you added by hand.
+The command also leaves these five files. Delete each one only if it holds nothing of your own; otherwise remove just the satchel line or hook entry:
+- `CLAUDE.md` (the line `@AGENTS.md`)
+- `.claude/settings.json`
+- `.codex/hooks.json`
+- `.agents/hooks.json`
+- `.github/hooks/satchel.json`
+
+A leftover hook entry points to a script that no longer exists.
 
 ## Use it, tool by tool
 
@@ -235,7 +242,14 @@ Formats are taken from each tool's official docs, read 2026-12-24:
 
 ## Known limits
 
-- The hook greps the raw tool-call text. It is a guardrail, not a security boundary: it can false-positive, and it does not block reading `.env`.
+- The hook greps the raw tool-call text. It is a guardrail, not a security boundary: a determined command gets past it, and it does not block reading `.env`.
+- The hook does not block `git reset --hard`, `git clean -fdx`, a bare `git push --force`, `git push --delete` (even of `main`), a push after `git -C` with a quoted path that contains spaces, or a force-push to any branch other than `main`, `master` or `production`.
+- The rules for root or home deletion, protected branches, `.env` writes and secrets match the whole tool call, so quoted text or a written file that only mentions such a command is blocked too.
+- The rules for recursive `rm` on `*` or `./*` (`-r`, `-R`, `--recursive`; `rm -f *` is allowed), download-to-shell and AWS credentials look only at command words outside quotes and before any heredoc. These get past them: `sh -c "..."`, anything after `<<`, `bash <(curl ...)`, a command after `do`, `time` or `VAR=value`, a pipe into another interpreter, and reading the file from a script or a file-read tool.
+- `docs` roles are limited to `docs/satchel/` only in OpenCode. In the other tools they can write anywhere.
+- In a target repo, `check.sh` does not check skills or roles you added yourself, or ones you edited and kept on a re-run. It still scans your `README.md`, `AGENTS.md` and `.agents/` for secrets.
+- Without git, the Codex and Antigravity hooks work only when the tool is started in the install folder.
+- A repo installed before these fixes keeps its old hook commands: delete `.codex/hooks.json` and `.agents/hooks.json`, then re-run `install.sh`. If you added your own hooks to those files, edit the satchel command instead. Its old `.satchel/manifest` may also list files you kept, so check it before uninstalling.
 - Read-only roles keep shell access (for `git log`, `grep`) and could still write through it. Tool lists and permissions remove the edit tools only; the rest relies on the prompt.
 - Diagram layout is written by the model. The checker catches overlaps, missing steps and external references, not ugliness, so look at the result.
 - Credits: see `CREDITS.md`.

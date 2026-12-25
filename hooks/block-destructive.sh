@@ -24,23 +24,37 @@ deny() {
 has() { printf '%s' "$input" | grep -Eq -- "$1"; }
 
 # 1. rm -r/-f on filesystem root, home, or their wildcards (not ./build, /tmp/x).
-has 'rm +(-[A-Za-z-]+ +)+(/|~|\$HOME|/\*|~/\*)([ ";&|*\\]|$)' &&
+# shellcheck disable=SC2016 # \$HOME is a regex for the literal text, so it must not expand
+has 'rm +(-[A-Za-z-]+ +)+(\\?["'"'"'])?(/|~/?|\$HOME/?)(\\?["'"'"'])?/?([ "'"'"';&|*\\]|$)' &&
   deny "rm -rf on root or home"
 
 # 2. force push (-f, --force, --force-with-lease) of main/master/production.
-has 'git +push[^"|;&]* (-f|--force[A-Za-z-]*)([ "]|$)' &&
-  has 'git +push[^"|;&]*[ :+](main|master|production)([ "\\]|$)' &&
+G='git +(-C +[^ ]+ +)?push[^"|;&]*' # a git push, also with -C <dir>
+has "$G"' (-[A-Za-z]*f[A-Za-z]*|--force[A-Za-z-]*)([ "]|$)' &&
+  has "$G"'[ :+](refs/heads/)?(main|master|production)([ ";&|\\]|$)' &&
   deny "force-push to a protected branch"
 
-has 'git +push[^"|;&]* \+(main|master|production)([ "\\]|$)' &&
-  deny "force-push (+refspec) to a protected branch"
+has "$G"' [+:](refs/heads/)?(main|master|production)([ ";&|\\]|$)' &&
+  deny "force-push (+refspec) or deletion of a protected branch"
 
 # 3. writing to .env or key files: any *path/*file JSON key, a patch header, or shell redirection.
-has '("[A-Za-z_]*([Pp]ath|[Ff]ile)\\?" *: *\\?"|(Add|Update) File: |>+ *)[^" ]*(\.env(\.(local|production|prod|development|dev))?|id_(rsa|ed25519|ecdsa)|\.pem|\.key)("|\\| |$)' &&
+has '("[A-Za-z_]*([Pp]ath|[Ff]ile)\\?" *: *\\?"|(Add|Update) File: |>+ *)[^" ]*(\.env(\.(local|production|prod|development|dev|staging))?|id_(rsa|ed25519|ecdsa)|\.pem|\.key)("|\\| |$)' &&
   deny "write to .env or key file"
 
 # 4. secret-looking values in any tool input (keep in sync with check.sh).
-has 'AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}' &&
+has 'AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|(^|[^A-Za-z0-9]|\\[ntr])sk-[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}' &&
   deny "secret-looking value in tool input"
+
+# 5. Match only inside a shell command string: at a command word outside quotes and before any
+# heredoc, so a written file that mentions these is allowed. A guardrail: sh -c "..." gets past.
+cmd=$input; has '"toolArgs" *:' && cmd=$(printf '%s' "$input" | sed 's/\\\(["\\]\)/\1/g') # Copilot: args are an encoded string
+dq='\\"([^"\\]|\\[^"]|\\\\\\")*\\"'; sq="'([^'\"\\\\]|\\\\.)*'" # quoted text, as JSON writes it
+u="([^\"'\\\\<;&|]|\\\\[^\"n]|<[^<\"\\\\]|>&|$dq|$sq)" # one step that does not end a command
+at="\"(command|CommandLine)\" *: *\"(($u|[;&|(]|\\\\n)*([;&|(]|\\\\n))? *(sudo +)?"
+has '"command" *: *"\*\*\* Begin Patch' && at='no-shell-command' # a Codex patch is file text
+run() { printf '%s' "$cmd" | grep -Eq -- "$at$1"; }; end='([ ;&|)"\\]|$)'
+run "rm +(-[A-Za-z-]+ +)*(-[A-Za-z]*[rR][A-Za-z]*|--recursive) +([^ ;&|\"'\\\\]+ +)*(\\./)?\\*$end" && deny "rm -r on everything in a folder"
+run "(curl|wget) $u*(\\|$u+)*\\| *(sudo +)?(/usr/bin/|/bin/)?(ba|z|da)?sh$end" && deny "piping a download into a shell"
+run "((cat|less|more|head|tail|grep|awk|sed|cp|scp|base64|xxd|od|strings|source) +$u*|$u*< *)([^ ;&|\"'<>\\\\]*|(\\\\\"|')[^\"'\\\\]*/)\\.aws/credentials([ ;&|()<>'\`*?{\"\\\\]|\$)" && deny "reading AWS credentials"
 
 exit 0

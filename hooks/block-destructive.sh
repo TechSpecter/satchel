@@ -1,15 +1,23 @@
 #!/bin/sh
-# satchel PreToolUse hook: block clearly destructive actions.
+# satchel PreToolUse hook: block clearly destructive actions and secret leaks.
 # Reads the tool-call JSON on stdin and greps the RAW TEXT (no JSON parsing,
 # no jq). It is a guardrail, not a security boundary: it can false-positive
 # when a command merely mentions a blocked pattern, and a determined caller
 # can evade it. No network, no files written, deterministic.
-# Exit 2 + reason on stderr = block (Claude Code, Copilot CLI). Exit 0 = allow.
+# Default: exit 2 + reason on stderr = block (Claude Code, Copilot CLI, Codex).
+# --json: exit 0 + {"decision":"deny"} on stdout (Antigravity, where a non-zero
+# exit fails open). Allow = exit 0 with no output.
 
 input=$(cat)
 
+mode=default; [ "${1:-}" = "--json" ] && mode=json
+# The reason reaches the agent, so it says what to do instead (harness engineering: actionable errors).
 deny() {
-  echo "satchel: blocked: $1" >&2
+  msg="satchel: blocked: $1. Do not retry or work around this; tell the user what you wanted to do and let them run it."
+  if [ "$mode" = json ]; then
+    printf '{"decision":"deny","reason":"%s"}\n' "$msg"; exit 0
+  fi
+  echo "$msg" >&2
   exit 2
 }
 
@@ -27,8 +35,12 @@ has 'git +push[^"|;&]* (-f|--force[A-Za-z-]*)([ "]|$)' &&
 has 'git +push[^"|;&]* \+(main|master|production)([ "\\]|$)' &&
   deny "force-push (+refspec) to a protected branch"
 
-# 3. writing to .env or key files: Write/Edit file_path, or shell redirection.
-has '("file_path" *: *"|>+ *)[^" ]*(\.env(\.(local|production|prod|development|dev))?|id_(rsa|ed25519|ecdsa)|\.pem|\.key)("| |$)' &&
+# 3. writing to .env or key files: any *path/*file JSON key, a patch header, or shell redirection.
+has '("[A-Za-z_]*([Pp]ath|[Ff]ile)\\?" *: *\\?"|(Add|Update) File: |>+ *)[^" ]*(\.env(\.(local|production|prod|development|dev))?|id_(rsa|ed25519|ecdsa)|\.pem|\.key)("|\\| |$)' &&
   deny "write to .env or key file"
+
+# 4. secret-looking values in any tool input (keep in sync with check.sh).
+has 'AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}' &&
+  deny "secret-looking value in tool input"
 
 exit 0

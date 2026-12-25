@@ -1,57 +1,241 @@
 # satchel
 
-A small, tool-agnostic agent harness. One rulebook (`AGENTS.md`), six skills, two read-only subagents, one safety hook. Copy it into any repo, in any language.
+A lean agent kit that works across tools. It contains one rulebook (`AGENTS.md`), 15 roles, 10 method skills, one safety hook and three scripts. Install it into any repo, and Claude Code, Codex, OpenCode, Antigravity (`agy`) and Copilot CLI all get the same rules, roles and guardrails.
 
-## Use it (3 steps)
+You only ever edit the kit (`.agents/`, `AGENTS.md`). `sync.sh` generates each tool's own files from it.
 
-1. **Copy**: clone or download this repo anywhere.
-2. **Install** into your project:
-   ```sh
-   sh /path/to/satchel/install.sh /path/to/your-repo
-   ```
-   It prints each action. If a file already exists and differs, it asks before overwriting and backs it up first.
-3. **Run** your AI coding CLI in that repo, after you have read `.satchel/block-destructive.sh` (34 lines). Then run `sh .satchel/check.sh`.
+## Install
 
-If `CLAUDE.md` or `.claude/settings.json` already exist, install does not change them. It prints what to add (`NEEDS ACTION`).
+```sh
+git clone <this repo> ~/Code/satchel           # once
+sh ~/Code/satchel/install.sh                  # asks for the target path
+sh ~/Code/satchel/install.sh ~/Code/some-repo # or pass the path
+```
+
+What install does, in order:
+1. If the folder is missing, it asks to create it. If the folder is not a git repo, it tells you (the Codex and Antigravity hooks need `git init`).
+2. It copies `.agents/` and `.satchel/` (sync, check, hook).
+3. It handles `AGENTS.md`:
+   - **No `AGENTS.md`:** creates one with an empty "This repo" section on top and the satchel rules in a marked block below it.
+   - **You already have one:** asks to append the satchel block. Your text is kept and a backup is made.
+   - **Re-run:** replaces only the block.
+4. It runs `sync.sh` to generate the files for each tool. It never overwrites your own `CLAUDE.md`, settings or hook files; it prints `NEEDS ACTION` with the line to add instead.
+5. It offers to hide satchel from `git status` in this clone only (`.git/info/exclude`).
+6. It writes `.satchel/manifest`, the list of every file it added.
+
+Any other file that already exists and differs is overwritten only if you answer `y`, and is backed up as `<file>.bak.<time>` first.
+
+After install, every time: run `sh .satchel/check.sh` in the target. It should print `check: OK`.
+
+## Scenarios
+
+### 1. Learn a public repo (explain the architecture and draw diagrams)
+
+```sh
+git clone --depth 1 https://github.com/<org>/<repo> ~/study/repo
+sh ~/Code/satchel/install.sh ~/study/repo     # answer y to "hide satchel files from git status"
+cd ~/study/repo && claude --agent orchestrator   # or any tool, see below
+```
+Ask: *"Explain this repo: what it does, its architecture, the main request flow, the design patterns and clean-code practices it uses, and the system-design ideas I can learn from it. Then draw the diagrams."*
+
+The **Explain** flow runs repo-explainer → diagrammer → content-validator → challenger. You get:
+- `docs/satchel/architecture.md`, with every claim citing `file:line`;
+- `docs/satchel/diagrams/*.html` (open in a browser; they work offline);
+- a fact-check verdict;
+- a "what's missing" list.
+
+Shorter asks:
+- *"Explain how authentication works here."* (repo-explainer)
+- *"Explain the outbox pattern using this code."*
+- *"Draw the deployment diagram."* (diagrammer)
+
+### 2. Your existing project (features, fixes, reviews)
+
+```sh
+sh ~/Code/satchel/install.sh ~/Code/my-app    # answer y to append to your AGENTS.md; n to hide from git
+cd ~/Code/my-app && sh .satchel/check.sh
+git add AGENTS.md CLAUDE.md .agents .satchel .claude .codex .opencode .github && git commit -m "Add satchel"
+```
+Commit it so your team and CI share the same rules. Then fill in **This repo** at the top of `AGENTS.md` (what it is, plus the run, test, lint and build commands), or ask the agent: *"Find our real test, lint and build commands and propose the 'This repo' section."* These are the most valuable five lines in the repo: agents stop guessing commands.
+
+Typical asks:
+
+| You want | Ask (or run the role) |
+|---|---|
+| Change existing code | *"Add pagination to GET /orders."* The orchestrator runs repo-explainer → software-architect → developer → qa → security → reviewer → challenger |
+| A quick fix | `/developer fix the null check in src/cart.ts:42` |
+| Review your diff | `/reviewer`, then `/challenger` |
+| Security pass | `/security review the login flow` |
+| Infra review | *"Review our Terraform and k8s."* (Infra flow: cloud-infra → sre → security → challenger) |
+
+(`/role` is the Claude Code, Antigravity and Copilot form. In Codex use `$role`, and in OpenCode use `@role`.)
+
+### 3. A brand-new repo
+
+```sh
+sh ~/Code/satchel/install.sh ~/Code/new-thing  # creates the folder if you say y
+cd ~/Code/new-thing && git init
+claude --agent orchestrator                    # or any tool
+```
+Ask: *"I want to build <idea>. Run the new-feature flow."* The flow is product-manager → designer (if there's UI) → solution-architect (if there are integrations or cost questions) → software-architect → security → developer → qa → reviewer → challenger. Approve or redirect between phases. Once the stack exists, fill in "This repo" in `AGENTS.md`.
+
+### 4. Update satchel in a repo
+
+```sh
+cd ~/Code/satchel && git pull
+sh install.sh ~/Code/my-app      # unchanged files are skipped; the AGENTS.md block is refreshed
+```
+
+### 5. Change a role or skill for one repo only
+
+Edit `.agents/agents/<role>.md` in that repo, then run `sh .satchel/sync.sh` and `sh .satchel/check.sh`. `check.sh` fails if you forget the sync. A later `install.sh` will ask before overwriting your edit. To change it everywhere, edit the kit instead (see "Change the kit").
+
+### 6. Remove satchel from a repo
+
+```sh
+cd ~/Code/my-app
+xargs rm -rf < .satchel/manifest
+find .agents .claude .codex .opencode .github/agents .github/hooks .satchel -depth -type d -empty -delete 2>/dev/null
+```
+Then:
+- delete the satchel block in `AGENTS.md`, between `<!-- satchel:begin` and `<!-- satchel:end -->`;
+- delete any `*.bak.*` backups you no longer need;
+- remove the `# satchel` lines from `.git/info/exclude`.
+
+If `CLAUDE.md` or a settings or hook file existed before install, satchel never wrote to it. Remove only the line you added by hand.
+
+## Use it, tool by tool
+
+Every tool gets the same 15 roles and 25 skills: the 10 method skills plus one generated skill per role. A role can run in two ways: as a **subagent** (separate context, tool limits enforced where the tool supports it) or **inline** as a skill (the current session acts as that role).
+
+### Claude Code
+
+```sh
+cd <repo> && claude                       # trust the folder when asked; the project hook then applies
+claude --agent orchestrator               # whole session as the orchestrator
+claude -p "/repo-explainer explain this repo"   # one-shot, no UI
+```
+- **Roles:** `/agents` lists them. Say *"use the security subagent on src/auth"*, or `/security` to run it inline.
+- **Skills:** type `/` to see them (e.g. `/diagram-svg`). Claude also loads them by itself when the description matches.
+- **Rules:** `CLAUDE.md` contains `@AGENTS.md`, so both files load.
+- **Hook:** `/hooks` shows `PreToolUse → block-destructive.sh`.
+- **Permissions:** for fewer prompts, run `/permissions` and allow read-only tools (`Read`, `Grep`, `Glob`, `Bash(git log:*)`, `Bash(git diff:*)`). Don't allow `Bash(*)`.
+
+### Codex CLI
+
+```sh
+cd <repo> && codex exec --trust "hi"      # once: trusts the folder (writes ~/.codex/config.toml); or accept the trust prompt on first `codex`
+codex                                     # then: /hooks → approve "satchel guard" (re-approve after changes)
+codex exec '$repo-explainer explain this repo'   # one-shot; single quotes keep the shell off "$"
+```
+- **Roles:** use the skills, e.g. `$orchestrator <goal>` or `$security review src/auth`. `/skills` lists them. Codex 0.179 does not start the generated `.codex/agents/*.toml` subagents (its spawn tool takes no agent type), so roles run inline.
+- **Rules:** reads `AGENTS.md` natively.
+- **Limits:** read-only roles are prompt-only here. Codex's sandbox (`codex -s read-only`) applies to the whole session, so use it for review-only sessions.
+- Project `.codex/` files and `.agents/skills` load only in a trusted project.
+
+### OpenCode
+
+```sh
+cd <repo> && opencode                     # Tab cycles primary agents; pick "orchestrator"
+opencode run --agent orchestrator "explain this repo and draw diagrams"   # one-shot
+opencode run --agent security "review src/auth"
+```
+- **Roles:** `@security …` calls a subagent from any chat. Edit limits are enforced by each agent's `permissions`: read-only roles can't edit; repo-explainer and diagrammer can edit only `docs/satchel/**`. `opencode debug agents` shows what loaded.
+- **Skills:** loaded natively from `.agents/skills`. Ask *"use the explain-repo skill"* or let it choose.
+- **Permissions:** nothing to grant. `--auto` approves anything not explicitly denied; denials still hold.
+- **Limits:** no satchel hook (OpenCode has no blocking hook we could verify), so rule 7 is prompt-only here.
+
+### Antigravity (`agy`)
+
+```sh
+cd <repo> && agy                          # roles, skills and rules load natively from .agents/ and AGENTS.md
+agy --agent orchestrator                  # whole session as the orchestrator
+agy --mode plan                           # plan mode, a safe start for review work
+agy -p "/repo-explainer explain this repo"    # one-shot
+```
+- **Roles:** `/security` runs one inline; the main agent can also delegate to the subagents in `.agents/agents`.
+- **Hook:** `/hooks` should list `satchel-guard`. It runs in `--json` mode, because a non-zero exit fails open in Antigravity.
+- After you edit skills, run `/skills reload`.
+- `--dangerously-skip-permissions` skips approval prompts, but the hook still runs.
+
+### Copilot CLI (untested: not installed here; based on GitHub's docs)
+
+```sh
+cd <repo> && copilot                      # approve the repo's agents and hooks when asked
+copilot --agent orchestrator              # start as the orchestrator
+```
+- **Roles:** `/agent` picks one. Generated in `.github/agents/*.agent.md`, with tools limited by access level.
+- **Skills:** loaded from `.agents/skills`. Rules come from `AGENTS.md`.
+- **Hook:** `.github/hooks/satchel.json` (exit 2 blocks).
+
+## Roles, skills and flows
+
+The full tables are in `AGENTS.md`. In short:
+- **Roles:** orchestrator, repo-explainer, diagrammer, developer, qa, security, software-architect, solution-architect, product-manager, designer, sre, cloud-infra, content-validator, challenger, reviewer.
+- **Access:**
+  - `read-only`: never edits.
+  - `docs`: writes only `docs/satchel/`.
+  - `code`: can edit code (qa: tests only).
+  - `lead`: delegates only.
+- **Method skills:** plan-first, minimal-change, ask-dont-guess, evidence-report, verify-done, review-diff, explain-repo, diagram-svg, system-design, threat-model.
+- **Flows:** Explain, New feature, Change code, Infra, Design review. The orchestrator pauses for approval between phases, and every flow ends with the challenger.
+
+## Harness engineering in satchel
+
+Harness engineering means designing the environment the agent works in (instructions, tools, checks and feedback loops) so it does the right thing reliably, instead of hoping a better prompt will do it. When the agent fails, ask what capability or constraint was missing, and make it visible and enforced in the repo. ([OpenAI, "Harness engineering", 2026-02-11](https://openai.com/index/harness-engineering/))
+
+| Principle | Where satchel does it |
+|---|---|
+| `AGENTS.md` is a map, not a manual | Under 100 lines (enforced by `check.sh`). Detail lives in skills, loaded only when needed (progressive disclosure). |
+| What the agent can't see doesn't exist | "This repo" section with verified commands. Reports and diagrams are written to `docs/satchel/` in the repo, not left in chat. |
+| Enforce rules mechanically, not only in prose | The hook blocks destructive commands, secrets and `.env` writes. Tool lists and OpenCode permissions enforce access levels. `check_diagram.py` validates diagrams. `check.sh` checks sizes, frontmatter, the registry and sync freshness. |
+| Errors tell the agent how to fix them | Every `check.sh` failure ends with `fix: …`. The hook's message says not to retry and to hand the action to the user. |
+| Feedback loop: fix the harness, not the output | Rule 9. A repeated mistake becomes a fact in `AGENTS.md`, a skill step, a check or a hook rule, proposed for your approval. |
+| Agents verify and review agents | `verify-done` runs the real tests. content-validator fact-checks outputs. reviewer and challenger gate every flow. |
+| Fight drift | Single source plus generated adapters. `check.sh` fails when a role isn't in `AGENTS.md` or adapters are older than their source. |
 
 ## What it installs
 
 ```
-AGENTS.md                      the rules (single source)
-.agents/skills/<name>/SKILL.md plan-first, minimal-change, ask-dont-guess, evidence-report, verify-done, review-diff
-.agents/agents/*.md            reviewer, researcher
-.satchel/                      sync.sh, check.sh, block-destructive.sh, manifest
+AGENTS.md                         "This repo" (yours) + satchel block (rules, role and skill tables)
+.agents/agents/<role>.md          15 roles: name, description, access
+.agents/skills/<name>/SKILL.md    10 method skills (diagram-svg ships a template and a checker)
+.satchel/                         sync.sh, check.sh, block-destructive.sh, manifest
 ```
-Generated by `sync.sh` (never edit by hand): `CLAUDE.md` (contains `@AGENTS.md`), `.claude/skills/*` (symlinks), `.claude/agents/*.md`, `.claude/settings.json`, `.github/hooks/satchel.json`.
+Generated by `sync.sh`. Never edit these by hand; edit `.agents/` and re-run `sh .satchel/sync.sh`.
+- **All tools:** `.agents/skills/<role>/SKILL.md`, one thin skill per role.
+- **Claude Code:** `CLAUDE.md` (`@AGENTS.md`), `.claude/skills/*` symlinks, `.claude/agents/*.md` (with `tools:`), `.claude/settings.json` (hook).
+- **Copilot CLI:** `.github/agents/*.agent.md`, `.github/hooks/satchel.json`.
+- **Codex:** `.codex/agents/*.toml`, `.codex/hooks.json`.
+- **OpenCode:** `.opencode/agents/*.md` (with `permissions`).
+- **Antigravity:** `.agents/hooks.json`.
 
 ## Support matrix
 
-"Generated" means satchel writes it. "Native" means the tool reads the core files directly. Read from each tool's official docs on 2026-12-22. See the Tested column for what has actually been run.
+Formats are taken from each tool's official docs, read 2026-12-24:
+- **Claude Code:** [docs](https://code.claude.com/docs)
+- **Codex:** [subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents.md), [hooks](https://learn.chatgpt.com/docs/hooks.md), [skills](https://learn.chatgpt.com/docs/build-skills.md)
+- **OpenCode:** [agents](https://opencode.ai/docs/agents.md), [skills](https://opencode.ai/docs/skills.md)
+- **Antigravity:** [subagents](https://antigravity.google/docs/subagents.md), [hooks](https://antigravity.google/docs/hooks.md)
+- **Copilot:** [custom agents](https://docs.github.com/en/copilot/reference/custom-agents-configuration), [hooks](https://docs.github.com/en/copilot/reference/hooks-configuration)
 
-| Tool | Rules | Skills | Subagents | Hook (blocks destructive) | Commands | Tested |
-|---|---|---|---|---|---|---|
-| Claude Code | generated `CLAUDE.md` | generated links | generated | generated | skills (`/name`) | see below |
-| Copilot CLI | native | native | not generated | generated | skills (`/name`) | **untested** |
-| Codex CLI | native | native | not generated | not generated (unverified) | skills (`$name`) | **untested** |
-| Antigravity (`agy`) | native | native | not generated | not generated | skills | **untested** |
-| OpenCode | native | native | not generated | not supported / unverified | skills | **untested** |
+| Tool (version tested) | Roles as subagents | Edit limits enforced by | Hook | Tested on macOS, 2026-12-24/25 |
+|---|---|---|---|---|
+| Claude Code 2.1.352 | yes | `tools:` list (no Write/Edit) | yes, exit 2 | 15 agents and 25 skills seen; hook blocked a force-push; merged `AGENTS.md` read |
+| Codex CLI 0.179.0 | no (TOML generated, not used) | prompt only | generated, **untested** | skills seen once trusted |
+| OpenCode 2.5.1 | yes | `permissions` | none | 15 agents load; docs-only edit allowed in `docs/satchel/` and denied elsewhere |
+| Antigravity 1.6.1 | yes (native) | prompt only | yes, `--json` | 15 agents and 25 skills seen; hook blocked a force-push; merged `AGENTS.md` read |
+| Copilot CLI | per docs | `tools:` list | per docs | **untested** |
 
-Where there is no hook, AGENTS.md rule 7 is the only guard.
+## Change the kit
 
-## Add a skill
-
-1. Create `.agents/skills/<name>/SKILL.md`. `name` must equal the folder name; `description` says what it does and when to use it.
-2. Keep it under 60 lines with sections: When to use, Process, Red flags / common rationalizations, Verification.
-3. Add one row to the table in `AGENTS.md`. Run `sh sync.sh` (or `sh .satchel/sync.sh`) so Claude Code gets its link, then `sh check.sh`.
-
-Note: the kit's check enforces v1 limits (6 skills, 2 agents, 1 hook, 3 scripts). Raise them in `check.sh` deliberately.
-
-## Remove
-
-Delete every path listed in `<your-repo>/.satchel/manifest` (the file list includes the manifest and `.satchel/`). Then remove any empty `.agents/`, `.claude/`, `.github/hooks/` directories, and any `*.bak.*` backups you no longer want. If `.claude/settings.json` or `CLAUDE.md` pre-existed, remove only the satchel hook entry or `@AGENTS.md` line you added.
+- **Add a role:** create `.agents/agents/<name>.md` (≤40 lines; frontmatter `name`, `description`, `access`; sections Scope, Method, Output, Rules) and add a row to the roles table in `AGENTS.md`.
+- **Add a skill:** create `.agents/skills/<name>/SKILL.md` (≤60 lines; sections When to use, Process, Red flags, Verification) and add a row to the skills table.
+- **Check it:** run `sh check.sh` in the kit, then `sh install.sh <repo>` to roll it out. The caps of 15 roles, 10 skills, 1 hook and 3 scripts keep the kit lean: replace something before adding.
 
 ## Known limits
 
-- The hook greps raw tool-call text. It is a guardrail, not a security boundary, and it can false-positive.
-- The `reviewer` subagent is told to use only read-only git commands; that is a prompt instruction, not enforced by the tool.
+- The hook greps the raw tool-call text. It is a guardrail, not a security boundary: it can false-positive, and it does not block reading `.env`.
+- Read-only roles keep shell access (for `git log`, `grep`) and could still write through it. Tool lists and permissions remove the edit tools only; the rest relies on the prompt.
+- Diagram layout is written by the model. The checker catches overlaps, missing steps and external references, not ugliness, so look at the result.
 - Credits: see `CREDITS.md`.

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Order checkout - request flow</title>
+<style>
+  body { margin: 0; padding: 32px; background: #ffffff; color: #0f172a;
+         font: 14px/1.4 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 4px; } .sub { color: #475569; margin: 0 0 16px; }
+  svg { width: 100%; max-width: 1200px; height: auto; display: block; }
+  /* zones: pastel fill, strong border, title in border colour */
+  .zone > rect { rx: 16; stroke-width: 2; }
+  .zone-title { font-weight: 700; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+  .z-client   > rect { fill: #eef4ff; stroke: #6b8afd; } .z-client   { color: #3b5bdb; }
+  .z-edge     > rect { fill: #fff4e5; stroke: #f5a524; } .z-edge     { color: #c77700; }
+  .z-service  > rect { fill: #eafaf1; stroke: #2fb171; } .z-service  { color: #1f8a55; }
+  .z-data     > rect { fill: #f3ecff; stroke: #8b5cf6; } .z-data     { color: #6d3fd6; }
+  .z-async    > rect { fill: #ffeef3; stroke: #e5487a; } .z-async    { color: #c2255c; }
+  .z-external > rect { fill: #f1f5f9; stroke: #64748b; } .z-external { color: #475569; }
+  .z-infra    > rect { fill: #e8f7fb; stroke: #0ea5c6; } .z-infra    { color: #0b7f99; }
+  .zone-title { fill: currentColor; }
+  /* nodes: white card, icon in zone colour, dark label */
+  .node rect { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; rx: 12; filter: drop-shadow(0 2px 3px rgba(15,23,42,.12)); }
+  .node use { color: inherit; } .node text { fill: #0f172a; font-weight: 600; font-size: 14px; }
+  .node.assumed rect { stroke-dasharray: 6 4; stroke: #94a3b8; }
+  /* flows and numbered steps */
+  .flow { fill: none; stroke: #334155; stroke-width: 2; marker-end: url(#arrow); }
+  .flow.async { stroke-dasharray: 7 5; stroke: #c2255c; }
+  .step circle { fill: #f97316; stroke: #ffffff; stroke-width: 2; }
+  .step text { fill: #ffffff; font-weight: 700; font-size: 12px; text-anchor: middle; }
+  .note { fill: #475569; font-size: 12px; font-style: italic; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: #334155; font-size: 13px; }
+  .legend span::before { content: ""; display: inline-block; width: 14px; height: 14px; border-radius: 4px;
+                         margin-right: 6px; vertical-align: -2px; background: var(--c); }
+</style>
+</head>
+<body>
+<h1>Order checkout - request flow</h1>
+<p class="sub">Scope: placing an order. Sources: docs/satchel/architecture.md (example template; replace everything).</p>
+<svg viewBox="0 0 1200 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t">
+  <title id="t">Order checkout request flow</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155"/></marker>
+    <!-- icons: 24x24, stroke uses the zone colour -->
+    <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+    <symbol id="i-cache" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="5" height="10" rx="1"/><rect x="9.5" y="7" width="5" height="10" rx="1"/><rect x="17" y="7" width="5" height="10" rx="1"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 18h11a4 4 0 0 0 0-8 6 6 0 0 0-11.5-1A4.5 4.5 0 0 0 7 18z"/></symbol>
+    <symbol id="i-fn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+  </defs>
+
+  <!-- ZONES (draw first). Each node sits inside its zone's <g>. Coordinates are absolute. -->
+  <g class="zone z-client"><rect x="40" y="100" width="220" height="170"/><text class="zone-title" x="60" y="128">Clients</text>
+    <g class="node" transform="translate(70,150)"><rect width="160" height="64"/><use href="#i-user" x="14" y="20" width="24" height="24"/><text x="48" y="37">Web / Mobile</text></g></g>
+  <g class="zone z-edge"><rect x="300" y="100" width="220" height="170"/><text class="zone-title" x="320" y="128">Edge</text>
+    <g class="node" transform="translate(330,150)"><rect width="160" height="64"/><use href="#i-lock" x="14" y="20" width="24" height="24"/><text x="48" y="37">API Gateway</text></g></g>
+  <g class="zone z-service"><rect x="560" y="40" width="260" height="440"/><text class="zone-title" x="580" y="66">Services</text>
+    <g class="node" transform="translate(610,80)"><rect width="160" height="64"/><use href="#i-server" x="14" y="20" width="24" height="24"/><text x="48" y="37">Order Service</text></g>
+    <g class="node" transform="translate(610,360)"><rect width="160" height="64"/><use href="#i-fn" x="14" y="20" width="24" height="24"/><text x="48" y="37">Email Worker</text></g></g>
+  <g class="zone z-data"><rect x="860" y="40" width="300" height="240"/><text class="zone-title" x="880" y="66">Data</text>
+    <g class="node" transform="translate(930,80)"><rect width="160" height="64"/><use href="#i-db" x="14" y="20" width="24" height="24"/><text x="48" y="37">Postgres</text></g>
+    <g class="node assumed" transform="translate(930,190)"><rect width="160" height="64"/><use href="#i-cache" x="14" y="20" width="24" height="24"/><text x="48" y="37">Redis Cache</text></g></g>
+  <g class="zone z-async"><rect x="860" y="300" width="300" height="180"/><text class="zone-title" x="880" y="326">Async</text>
+    <g class="node" transform="translate(930,360)"><rect width="160" height="64"/><use href="#i-queue" x="14" y="20" width="24" height="24"/><text x="48" y="37">Order Queue</text></g></g>
+
+  <!-- FLOWS: one path per step, orthogonal lines (H/V), end 8px before the target edge -->
+  <path class="flow" d="M230 182 H322"/>
+  <path class="flow" d="M490 182 H540 V112 H602"/>
+  <path class="flow" d="M770 116 H850 V222 H922"/>
+  <path class="flow" d="M770 92 H922"/>
+  <path class="flow async" d="M770 140 H830 V392 H922"/>
+  <path class="flow async" d="M1010 424 V460 H690 V432"/>
+
+  <!-- STEPS: numbered badge on each flow near its start, verb as a note -->
+  <g class="step" transform="translate(276,182)"><circle r="11"/><text dy="4">1</text></g><text class="note" x="276" y="164" text-anchor="middle">HTTPS</text>
+  <g class="step" transform="translate(540,150)"><circle r="11"/><text dy="4">2</text></g><text class="note" x="528" y="154" text-anchor="end">route</text>
+  <g class="step" transform="translate(850,170)"><circle r="11"/><text dy="4">3</text></g><text class="note" x="866" y="174">lookup</text>
+  <g class="step" transform="translate(840,92)"><circle r="11"/><text dy="4">4</text></g><text class="note" x="840" y="74" text-anchor="middle">write</text>
+  <g class="step" transform="translate(830,330)"><circle r="11"/><text dy="4">5</text></g><text class="note" x="816" y="334" text-anchor="end">publish</text>
+  <g class="step" transform="translate(850,460)"><circle r="11"/><text dy="4">6</text></g><text class="note" x="850" y="500" text-anchor="middle">consume</text>
+</svg>
+<div class="legend">
+  <span style="--c:#6b8afd">Clients</span><span style="--c:#f5a524">Edge</span><span style="--c:#2fb171">Services</span>
+  <span style="--c:#8b5cf6">Data</span><span style="--c:#e5487a">Async (dashed arrow)</span>
+  <span style="--c:#f97316">Numbered step</span><span style="--c:#94a3b8">Dashed box = assumed, not verified</span>
+</div>
+</body>
+</html>

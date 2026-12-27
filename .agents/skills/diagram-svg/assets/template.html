@@ -29,6 +29,14 @@
   .step circle { fill: #f97316; stroke: #ffffff; stroke-width: 2; }
   .step text { fill: #ffffff; font-weight: 700; font-size: 12px; text-anchor: middle; }
   .note { fill: #475569; font-size: 12px; font-style: italic; }
+  /* data packets: the payload travels along its flow. Motion can be switched off, and is off for reduced motion and print */
+  .packet circle { fill: #2563eb; stroke: #ffffff; stroke-width: 2; } .packet.async circle { fill: #c2255c; }
+  .packet text { fill: #1d4ed8; font-weight: 700; font-size: 13px; text-anchor: middle; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; }
+  .packet.async text { fill: #c2255c; }
+  #motion:not(:checked) ~ svg .packet { display: none; }
+  @media (prefers-reduced-motion: reduce) { .packet, #motion, #motion + label { display: none; } }
+  @media print { .packet, #motion, #motion + label { display: none; } }
+  .moves { color: #334155; max-width: 1200px; }
   .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: #334155; font-size: 13px; }
   .legend span::before { content: ""; display: inline-block; width: 14px; height: 14px; border-radius: 4px;
                          margin-right: 6px; vertical-align: -2px; background: var(--c); }
@@ -37,6 +45,7 @@
 <body>
 <h1>Order checkout - request flow</h1>
 <p class="sub">Scope: placing an order. Sources: docs/satchel/architecture.md (example template; replace everything).</p>
+<input type="checkbox" id="motion" checked> <label for="motion">Show data moving</label>
 <svg viewBox="0 0 1200 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="t">
   <title id="t">Order checkout request flow</title>
   <defs>
@@ -69,12 +78,12 @@
     <g class="node" transform="translate(930,360)"><rect width="160" height="64"/><use href="#i-queue" x="14" y="20" width="24" height="24"/><text x="48" y="37">Order Queue</text></g></g>
 
   <!-- FLOWS: one path per step, orthogonal lines (H/V), end 8px before the target edge -->
-  <path class="flow" d="M230 182 H322"/>
-  <path class="flow" d="M490 182 H540 V112 H602"/>
-  <path class="flow" d="M770 116 H850 V222 H922"/>
-  <path class="flow" d="M770 92 H922"/>
-  <path class="flow async" d="M770 140 H830 V392 H922"/>
-  <path class="flow async" d="M1010 424 V460 H690 V432"/>
+  <path class="flow" id="f1" d="M230 182 H322"/>
+  <path class="flow" id="f2" d="M490 182 H540 V112 H602"/>
+  <path class="flow" id="f3" d="M770 116 H850 V222 H922"/>
+  <path class="flow" id="f4" d="M770 92 H922"/>
+  <path class="flow async" id="f5" d="M770 140 H830 V392 H922"/>
+  <path class="flow async" id="f6" d="M1010 424 V460 H690 V432"/>
 
   <!-- STEPS: numbered badge on each flow near its start, verb as a note -->
   <g class="step" transform="translate(276,182)"><circle r="11"/><text dy="4">1</text></g><text class="note" x="276" y="164" text-anchor="middle">HTTPS</text>
@@ -83,11 +92,34 @@
   <g class="step" transform="translate(840,92)"><circle r="11"/><text dy="4">4</text></g><text class="note" x="840" y="74" text-anchor="middle">write</text>
   <g class="step" transform="translate(830,330)"><circle r="11"/><text dy="4">5</text></g><text class="note" x="816" y="334" text-anchor="end">publish</text>
   <g class="step" transform="translate(850,460)"><circle r="11"/><text dy="4">6</text></g><text class="note" x="850" y="500" text-anchor="middle">consume</text>
+
+  <!-- DATA MOVEMENT: one packet per step, labelled with the data it carries. Each starts when the one before it ends;
+       the first restarts after the last. Longer arrows get a longer dur. begin/mpath ids must match (the checker tests it). -->
+  <g class="packet" data-step="1" opacity="0"><circle r="8"/><text y="-14">cart JSON</text>
+    <animateMotion id="m1" begin="0s;m6.end+1.5s" dur="1.2s"><mpath href="#f1"/></animateMotion><set attributeName="opacity" to="1" begin="m1.begin" end="m1.end"/></g>
+  <g class="packet" data-step="2" opacity="0"><circle r="8"/><text y="-14">cart + user ID</text>
+    <animateMotion id="m2" begin="m1.end" dur="1.8s"><mpath href="#f2"/></animateMotion><set attributeName="opacity" to="1" begin="m2.begin" end="m2.end"/></g>
+  <g class="packet" data-step="3" opacity="0"><circle r="8"/><text y="-14">product IDs</text>
+    <animateMotion id="m3" begin="m2.end" dur="2s"><mpath href="#f3"/></animateMotion><set attributeName="opacity" to="1" begin="m3.begin" end="m3.end"/></g>
+  <g class="packet" data-step="4" opacity="0"><circle r="8"/><text y="-14">order row</text>
+    <animateMotion id="m4" begin="m3.end" dur="1.4s"><mpath href="#f4"/></animateMotion><set attributeName="opacity" to="1" begin="m4.begin" end="m4.end"/></g>
+  <g class="packet async" data-step="5" opacity="0"><circle r="8"/><text y="-14">OrderCreated</text>
+    <animateMotion id="m5" begin="m4.end" dur="2.6s"><mpath href="#f5"/></animateMotion><set attributeName="opacity" to="1" begin="m5.begin" end="m5.end"/></g>
+  <g class="packet async" data-step="6" opacity="0"><circle r="8"/><text y="-14">OrderCreated</text>
+    <animateMotion id="m6" begin="m5.end" dur="2.8s"><mpath href="#f6"/></animateMotion><set attributeName="opacity" to="1" begin="m6.begin" end="m6.end"/></g>
 </svg>
 <div class="legend">
   <span style="--c:#6b8afd">Clients</span><span style="--c:#f5a524">Edge</span><span style="--c:#2fb171">Services</span>
   <span style="--c:#8b5cf6">Data</span><span style="--c:#e5487a">Async (dashed arrow)</span>
-  <span style="--c:#f97316">Numbered step</span><span style="--c:#94a3b8">Dashed box = assumed, not verified</span>
+  <span style="--c:#f97316">Numbered step</span><span style="--c:#2563eb">Moving data (pink when async)</span><span style="--c:#94a3b8">Dashed box = assumed, not verified</span>
 </div>
+<ol class="moves">
+  <li><b>cart JSON</b>: Web / Mobile → API Gateway (source: path:line)</li>
+  <li><b>cart + user ID</b>: API Gateway → Order Service, after the token check (source: path:line)</li>
+  <li><b>product IDs</b>: Order Service → Redis Cache, price lookup (assumed)</li>
+  <li><b>order row</b>: Order Service → Postgres (source: path:line)</li>
+  <li><b>OrderCreated</b>: Order Service → Order Queue (source: path:line)</li>
+  <li><b>OrderCreated</b>: Order Queue → Email Worker (source: path:line)</li>
+</ol>
 </body>
 </html>

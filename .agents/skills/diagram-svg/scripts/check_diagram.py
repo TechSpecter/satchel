@@ -29,7 +29,7 @@ def main(path):
     errs, warns = [], []
     html = open(path, encoding="utf-8").read()
     if re.search(r"<script\b", html, re.I):
-        errs.append("contains <script>; diagrams must be static")
+        errs.append("contains <script>; animate with SVG animateMotion only")
     ext = [u for u in re.findall(r"""(?:href|src|url\()\s*=?\s*["']?(https?://[^"')\s>]+)""", html)
            if not u.startswith("http://www.w3.org/")]
     if ext:
@@ -83,7 +83,54 @@ def main(path):
     flows = [p for p in svg.iter(NS + "path") if "flow" in p.get("class", "").split()]
     if len(flows) < len(steps):
         warns.append(f"{len(steps)} steps but only {len(flows)} flow arrows")
+    if "static" not in svg.get("class", "").split():
+        errs += motion(svg, html, flows, steps)
     return report(errs, warns)
+
+
+def motion(svg, html, flows, steps):
+    """Each step needs a labelled packet that travels along a flow, in a chain of animations that all start."""
+    errs = []
+    paths = {p.get("id") for p in flows if p.get("id")}
+    begins, seen = {}, []
+    for g in svg.iter(NS + "g"):
+        if "packet" not in g.get("class", "").split():
+            continue
+        step = g.get("data-step", "")
+        seen.append(step)
+        if not "".join(t.text or "" for t in g.iter(NS + "text")).strip():
+            errs.append(f"packet {step}: no label; name the data it carries")
+        a = g.find(NS + "animateMotion")
+        mp = a.find(NS + "mpath") if a is not None else None
+        if mp is None:
+            errs.append(f"packet {step}: needs <animateMotion> with an <mpath>")
+            continue
+        if mp.get("href", "").lstrip("#") not in paths:
+            errs.append(f"packet {step}: mpath {mp.get('href')} is not the id of a flow path")
+        if a.get("id") in begins or not a.get("id"):
+            errs.append(f"packet {step}: animateMotion needs its own id")
+        if not re.fullmatch(r"(\d*\.)?\d+s", a.get("dur", "")):
+            errs.append(f"packet {step}: animateMotion needs a dur such as 1.5s")
+        begins[a.get("id")] = a.get("begin", "0s")
+    want = [str(n) for n in sorted(steps)]
+    if sorted(seen, key=lambda s: (len(s), s)) != want:
+        errs.append(f'data movement: need one <g class="packet" data-step="n"> per step {want}, found {seen}'
+                    ' (or <svg class="static"> if nothing moves)')
+    live = set()  # animations that start at a clock time, or after one that does
+    while True:
+        new = {i for i, b in begins.items() if i not in live and any(
+            re.fullmatch(r"\d*\.?\d+s", p.strip()) or p.strip().split(".")[0] in live for p in b.split(";"))}
+        if not new:
+            break
+        live |= new
+    dead = [i for i in begins if i not in live]
+    if dead:
+        errs.append(f"animation(s) never start, check their begin: {dead}")
+    if begins and not any(".end" in b and re.search(r"(^|;)\s*\d*\.?\d+s", b) for b in begins.values()):
+        errs.append('the movement plays once; give the first animation begin="0s;<last id>.end+1.5s"')
+    if 'id="motion"' not in html or "prefers-reduced-motion" not in html:
+        errs.append("keep the template's motion switch and prefers-reduced-motion rule")
+    return errs
 
 
 def report(errs, warns):

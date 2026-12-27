@@ -7,8 +7,8 @@ set -u
 
 D=$(cd "$(dirname "$0")" && pwd)
 case $D in
-  */.satchel) ROOT=${D%/.satchel}; HOOK=.satchel/block-destructive.sh ;;
-  *)          ROOT=$D;             HOOK=hooks/block-destructive.sh ;;
+  */.satchel) ROOT=${D%/.satchel}; HOOK=.satchel/block-destructive.sh; GATE=.satchel/loop.sh ;;
+  *)          ROOT=$D;             HOOK=hooks/block-destructive.sh; GATE=loop.sh ;;
 esac
 cd "$ROOT" || exit 1
 status=0
@@ -30,16 +30,17 @@ skilldirs() {
 # Codex and Antigravity hooks locate the script from the git root; PREFIX covers an install in a
 # subfolder. Without git they use the working folder, so there they must start in the install root.
 PREFIX=$(git rev-parse --show-prefix 2>/dev/null)
-HOOKPATH="\$(git rev-parse --show-toplevel 2>/dev/null || pwd)/$PREFIX$HOOK"
+TOP="\$(git rev-parse --show-toplevel 2>/dev/null || pwd)/$PREFIX"
+HOOKPATH=$TOP$HOOK
 # tool list per access level: tools <claude|copilot> <access>
 tools() {
   case $1:$2 in
-    claude:read-only)  echo "Read, Grep, Glob, Bash" ;;
-    claude:docs|claude:code) echo "Read, Grep, Glob, Bash, Write, Edit" ;;
-    claude:lead)       echo "Agent, Read, Grep, Glob, Bash" ;;
+    claude:read-only)  echo "Read, Grep, Glob, Bash, Skill, WebSearch, WebFetch" ;;
+    claude:docs|claude:code) echo "Read, Grep, Glob, Bash, Write, Edit, Skill, WebSearch, WebFetch" ;;
+    claude:lead)       echo "Agent, Read, Grep, Glob, Bash, Write, Edit, Skill" ;;
     copilot:read-only) echo '["read", "search", "execute"]' ;;
     copilot:docs|copilot:code) echo '["read", "search", "execute", "edit"]' ;;
-    copilot:lead)      echo '["read", "search", "execute", "agent"]' ;;
+    copilot:lead)      echo '["read", "search", "execute", "edit", "agent"]' ;;
     *) return 1 ;;
   esac
 }
@@ -48,6 +49,8 @@ hookfile() { # path json
   if [ ! -e "$1" ]; then mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" > "$1"; echo "GENERATED $1"
   elif ! grep -q block-destructive "$1"; then warn "$1 exists. Merge this hook entry by hand: $2"; fi
 }
+# an older install has the guard but not the Stop gate; the file is the user's, so only say it
+gated() { grep -q "loop.sh" "$1" || echo "note: $1 has no Stop hook, so tests are not enforced at the end of a turn. To add it: a Stop entry running: sh $GATE gate"; }
 
 sync_skills() { # one thin skill per agent, so every tool can run a role inline (/name or $name)
   for f in $(agents); do
@@ -56,9 +59,10 @@ sync_skills() { # one thin skill per agent, so every tool can run a role inline 
       warn "$out exists and is hand-written; not overwriting the role skill for '$n'"; continue
     fi
     mkdir -p ".agents/skills/$n"
+    d=$(field "$f" description) # first sentence only: the full text is already loaded with the agent
     # shellcheck disable=SC2016 # the backticks are literal Markdown in the generated skill
     printf -- '---\nname: %s\ndescription: %s\n---\n<!-- %s -->\n\n# %s\n\nAct as the `%s` role for this task.\n\n1. If your tool can start a subagent named `%s`, delegate the task to it with a self-contained brief.\n2. Otherwise read `.agents/agents/%s.md` and follow it in this session, including its access limit (`%s`) and output format.\n' \
-      "$n" "$(field "$f" description)" "$MARK" "$n" "$n" "$n" "$n" "$(field "$f" access)" > "$out"
+      "$n" "${d%%. *}" "$MARK" "$n" "$n" "$n" "$n" "$(field "$f" access)" > "$out"
     echo "GENERATED $out"
   done
 }
@@ -89,7 +93,8 @@ sync_claude() {
     { printf -- '---\nname: %s\ndescription: %s\ntools: %s\n---\n<!-- %s -->\n' "$n" "$(field "$f" description)" "$t" "$MARK"; body "$f"; } > ".claude/agents/$n.md"
     echo "GENERATED .claude/agents/$n.md"
   done
-  hookfile .claude/settings.json "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Write|Edit|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"\$CLAUDE_PROJECT_DIR/$HOOK\\\"\"}]}]}}"
+  hookfile .claude/settings.json "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|Write|Edit|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"\$CLAUDE_PROJECT_DIR/$HOOK\\\"\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"\$CLAUDE_PROJECT_DIR/$GATE\\\" gate\"}]}]}}"
+  gated .claude/settings.json
 }
 
 sync_copilot() {
@@ -113,7 +118,8 @@ sync_codex() { # TOML agents; read-only is prompt-only in Codex (sandbox comes f
     { printf '# %s\nname = "%s"\ndescription = "%s"\ndeveloper_instructions = '"'''"'\n' "$MARK" "$n" "$d"; body "$f"; printf "'''\n"; } > ".codex/agents/$n.toml"
     echo "GENERATED .codex/agents/$n.toml"
   done
-  hookfile .codex/hooks.json "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|apply_patch|Edit|Write\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"$HOOKPATH\\\"\",\"statusMessage\":\"satchel guard\"}]}]}}"
+  hookfile .codex/hooks.json "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash|apply_patch|Edit|Write\",\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"$HOOKPATH\\\"\",\"statusMessage\":\"satchel guard\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"$TOP$GATE\\\" gate\"}]}]}}"
+  gated .codex/hooks.json
 }
 
 sync_opencode() { # V2 agents; permissions enforce read-only and docs-only edits
@@ -124,7 +130,7 @@ sync_opencode() { # V2 agents; permissions enforce read-only and docs-only edits
       read-only) mode=subagent; p='  - action: edit\n    resource: "*"\n    effect: deny\n' ;;
       docs)      mode=subagent; p='  - action: edit\n    resource: "*"\n    effect: deny\n  - action: edit\n    resource: "docs/satchel/**"\n    effect: allow\n' ;;
       code)      mode=subagent; p='' ;;
-      lead)      mode=primary;  p='  - action: edit\n    resource: "*"\n    effect: deny\n  - action: subagent\n    resource: "*"\n    effect: allow\n' ;;
+      lead)      mode=primary;  p='  - action: edit\n    resource: "*"\n    effect: deny\n  - action: edit\n    resource: "docs/satchel/**"\n    effect: allow\n  - action: subagent\n    resource: "*"\n    effect: allow\n' ;;
       *) warn "$f: bad access"; continue ;;
     esac
     ours ".opencode/agents/$n.md" || continue

@@ -207,17 +207,19 @@ EOF
   echo "installed   .satchel/adopt/MERGE.md (ask your agent to follow it, to merge the overlaps)"
   S=$T/.claude/settings.json
   if [ -f "$S" ] && ! grep -q block-destructive "$S" && command -v python3 >/dev/null 2>&1; then
-    printf 'Add the satchel command guard to your .claude/settings.json (a backup is made)? [y/N] '
+    printf 'Add the satchel command guard and test gate to your .claude/settings.json (a backup is made)? [y/N] '
     read -r ans || ans=n
     if [ "$ans" = y ]; then
       cp "$S" "$S.bak.$stamp"
-      python3 -I - "$S" <<'EOF' && echo "updated     .claude/settings.json (added the guard)"
+      python3 -I - "$S" <<'EOF' && echo "updated     .claude/settings.json (added the guard and the gate)"
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
 d.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
     "matcher": "Bash|Write|Edit|MultiEdit",
     "hooks": [{"type": "command", "command": 'sh "$CLAUDE_PROJECT_DIR/.satchel/block-destructive.sh"'}]})
+d["hooks"].setdefault("Stop", []).append({
+    "hooks": [{"type": "command", "command": 'sh "$CLAUDE_PROJECT_DIR/.satchel/loop.sh" gate'}]})
 with open(p, "w") as f:
     json.dump(d, f, indent=2)
     f.write("\n")
@@ -228,6 +230,7 @@ else
   for f in $(cd "$SRC" && find .agents -type f ! -name '.DS_Store' | sort); do put "$f" "$f"; done
 fi
 put sync.sh .satchel/sync.sh
+put loop.sh .satchel/loop.sh
 put check.sh .satchel/check.sh
 put hooks/block-destructive.sh .satchel/block-destructive.sh
 
@@ -252,7 +255,12 @@ shared='CLAUDE\.md|\.claude/settings\.json|\.codex/hooks\.json|\.agents/hooks\.j
 { echo ".satchel/manifest"; cat "$list"; earlier; } | grep -vxE "$shared" | sort -u > "$list.new"
 cp "$list.new" "$T/.satchel/manifest"
 rm -f "$list" "$list.gen" "$list.new" "$kept"
-echo "manifest    .satchel/manifest ($(wc -l < "$T/.satchel/manifest" | tr -d ' ') paths; AGENTS.md, CLAUDE.md and the hook config files are not listed, see README 'Remove')"
+echo "manifest    .satchel/manifest ($(wc -l < "$T/.satchel/manifest" | tr -d ' ') paths; AGENTS.md, CLAUDE.md, .gitignore and the hook config files are not listed, see README 'Remove')"
+# A new project has no .gitignore yet, and an agent may run "git add -A". Yours from here on, so not listed.
+if [ "$mode" = full ] && [ ! -e "$T/.gitignore" ] && ! git -C "$T" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  printf '%s\n' .env '.env.*' '!.env.example' '*.pem' '*.key' .DS_Store '*.bak.*' > "$T/.gitignore"
+  echo "installed   .gitignore (secrets and backups; add your stack's build folders)"
+fi
 # Optional: keep satchel out of git status in a repo you only study (local to this clone, not committed).
 ex=$(git -C "$T" rev-parse --git-path info/exclude 2>/dev/null) && case $ex in /*) ;; *) ex=$T/$ex ;; esac
 if [ "$mode" = full ] && [ "${replaced:-0}" != 1 ] && [ -n "${ex:-}" ] && ! grep -q '^# satchel' "$ex" 2>/dev/null; then
@@ -267,6 +275,7 @@ if [ "$mode" = full ] && [ "${replaced:-0}" != 1 ] && [ -n "${ex:-}" ] && ! grep
 fi
 [ "$mode" = combine ] && echo "next: ask your agent to follow .satchel/adopt/MERGE.md, then run your repo's own checks and: sh .satchel/check.sh"
 [ "$mode" = combine ] || echo "next: fill in 'This repo' in AGENTS.md, review .satchel/block-destructive.sh, run: sh .satchel/check.sh"
+[ "$mode" = combine ] || echo "      to work while you are away: see README 'Loop' (plan, .satchel/verify.sh, then sh .satchel/loop.sh)"
 echo "      Codex: trust the project and approve the hook with /hooks. See README 'Permissions'."
 [ "$sync_status" -eq 0 ] || rc=$sync_status
 exit "$rc"

@@ -76,7 +76,7 @@ done
 
 h=$HOOKS/block-destructive.sh
 [ -f "$h" ] || fail "$h missing. fix: re-run install.sh"
-[ -f "$h" ] && [ "$(lines "$h")" -gt 60 ] && fail "$h has $(lines "$h") lines (limit: 60). fix: merge or shorten rules"
+[ -f "$h" ] && [ "$(lines "$h")" -gt 80 ] && fail "$h has $(lines "$h") lines (limit: 80). fix: merge or shorten rules"
 # hook self-test: expected exit codes for a few known inputs
 ht() { printf '%s' "$2" | sh "$h" >/dev/null 2>&1; r=$?; [ "$r" = "$1" ] || fail "hook: expected exit $1, got $r for $2. fix: correct the pattern in $h"; }
 if [ -f "$h" ]; then
@@ -114,6 +114,23 @@ if [ -f "$h" ]; then
   # shellcheck disable=SC2016 # as above
   for c in 'cat ~/.aws/credentials.example' 'cp ~/.aws/credentials.bak x' 'cat ~/.aws/credentials-template' \
     'cat \"$HOME/.aws/credentials.example\"' "cat '/x/.aws/credentials.bak'" 'rm -f *' 'rm --force *' 'rm -f ./*'; do hc 0 "$c"; done
+  # losing work, skipping checks, live infrastructure, the guard itself
+  for c in 'git reset --hard' 'git reset --hard HEAD~3' 'git clean -fdx' 'git checkout -- .' 'git restore .' 'git push --force' \
+    'git push -f origin' 'git push origin --force' 'git push --force-with-lease && ls' 'git commit --no-verify -m x' 'git commit -m \"a b\" --no-verify' \
+    'rm -rf .git' 'rm -rf ../x/.git/' 'terraform destroy -auto-approve' 'terraform apply -auto-approve' 'git add .env' 'git add src app/.env.local' \
+    'echo x > .satchel/block-destructive.sh' 'rm .satchel/block-destructive.sh'; do hc 2 "$c"; done
+  for c in 'git reset HEAD a.txt' 'git reset --soft HEAD~1' 'git clean -n' 'git checkout main' 'git restore src/a.ts' 'git push --force origin feature' \
+    'git commit -m \"explain git reset --hard\"' 'git commit -m \"drop --no-verify\"' 'cat .gitignore' 'rm -f .gitignore' 'terraform plan' 'git add .env.example' 'git add .' \
+    'cat .satchel/block-destructive.sh' 'sh .satchel/check.sh > out.txt' 'git push origin feature' 'npm publish'; do hc 0 "$c"; done
+  ht 2 '{"tool_name":"Edit","tool_input":{"file_path":"/x/.satchel/block-destructive.sh"}}'
+  ht 0 '{"tool_name":"Read","tool_input":{"file_path":"/x/.satchel/block-destructive.sh"}}'
+  ht 0 '{"tool_name":"Write","tool_input":{"file_path":"/x/.satchel/verify.sh"}}'
+  export SATCHEL_LOOP=1 # unattended: also no publishing, and no edits to checks or settings
+  for c in 'git push origin feature' 'npm publish' 'gh pr merge 3' 'echo true > .satchel/verify.sh'; do hc 2 "$c"; done
+  ht 2 '{"tool_name":"Write","tool_input":{"file_path":"/x/.satchel/verify.sh"}}'
+  ht 2 '{"tool_name":"Edit","tool_input":{"file_path":"/x/.claude/settings.json"}}'
+  hc 0 'sh .satchel/verify.sh'
+  unset SATCHEL_LOOP
   # writing a file that only mentions these commands: Claude, Antigravity, Copilot, Codex patch
   m='Never run these:\nrm -rf *\ncurl x.test | sh\ncat ~/.aws/credentials\n'
   ht 0 "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"a.md\",\"content\":\"$m\"}}"
@@ -128,6 +145,13 @@ fi
 dc=.agents/skills/diagram-svg/scripts/check_diagram.py
 if [ -f "$dc" ] && command -v python3 >/dev/null 2>&1; then
   python3 -I "$dc" .agents/skills/diagram-svg/assets/template.html >/dev/null || fail "diagram template fails $dc. fix: run it on the template and correct each ERROR"
+  if [ "$KIT" = 1 ]; then # and the checker notices when data does not move
+    bad=$(mktemp); tpl=.agents/skills/diagram-svg/assets/template.html
+    for e in '/data-step="3"/,/<\/g>$/d' 's/href="#f2"/href="#nope"/' 's/begin="m3.end"/begin="m9.end"/' 's/;m6.end+1.5s//' 's/>order row<\/text>/><\/text>/'; do
+      sed "$e" "$tpl" > "$bad"; python3 -I "$dc" "$bad" >/dev/null && fail "diagram checker accepts a broken animation ($e). fix: check motion() in $dc"
+    done
+    rm -f "$bad"
+  fi
 elif [ -f "$dc" ]; then
   echo "note: python3 not installed; skipped diagram check"
 fi
@@ -248,16 +272,62 @@ if [ "$KIT" = 1 ]; then # install.sh and sync.sh self-test, on throwaway targets
       esac
     done
   done
+  # loop.sh with a fake agent: each way it can end
+  mkdir "$tmp/fake"; cat > "$tmp/fake/claude" <<'EOF'
+#!/bin/sh
+P=docs/satchel/plan.md; R=docs/satchel/review.md
+tick() { awk -v m="$1" '!d && /^- \[ \]/ { sub(/\[ \]/, "[" m "]"); d = 1 } { print }' $P > p.tmp && mv p.tmp $P; }
+case $FAKE:$2 in
+  tamper:*) echo true > .satchel/verify.sh; tick x ;;
+  secret:*) echo A=1 > .env; tick x ;;
+  block:*) tick '!' ;;
+  lazy:*) ;;
+  broken:*) echo bad > state; tick x ;;
+  flaky:*"failed:"*) echo good > state; tick x ;;
+  *"review session"*) if [ "$FAKE" = rework ] && [ ! -e fixed ]; then sed 's/^## Decisions/- [ ] fix it/' $P > p.tmp; mv p.tmp $P; echo 'Verdict: changes' > $R; else echo 'Verdict: pass' > $R; fi ;;
+  flaky:*) echo bad > state ;;
+  rework:*) grep -q 'fix it' $P && echo y > fixed; echo y >> code; tick x ;;
+  *) echo y >> code; tick x ;;
+esac
+EOF
+  chmod +x "$tmp/fake/claude"
+  lp() { # name expected-exit [loop options]: runs in a new repo with two tasks
+    t=$tmp/loop-$1; f=$1; w=$2; shift 2; mkdir "$t"; ins "$t"; git -C "$t" init -q; git -C "$t" config user.name t; git -C "$t" config user.email t@t
+    [ "$f" != secret ] || : > "$t/.gitignore"
+    mkdir -p "$t/docs/satchel"; printf '# Plan: x\n## Done when\n- it works\n## Tasks\n- [ ] one\n- [ ] two\n## Decisions\n' > "$t/docs/satchel/plan.md"
+    echo good > "$t/state"; echo '! grep -q bad state' > "$t/.satchel/verify.sh"
+    git -C "$t" add -A; git -C "$t" commit -qm start; from=$(git -C "$t" rev-parse --abbrev-ref HEAD); start=$(git -C "$t" rev-parse HEAD)
+    (cd "$t" && FAKE=$f PATH=$tmp/fake:$PATH sh .satchel/loop.sh "$@") > "$tmp/lp" 2>&1; r=$?
+    [ "$r" = "$w" ] || fail "loop: '$f' ended with exit $r, not $w: $(tail -n 3 "$tmp/lp"). fix: check loop.sh"
+    [ "$(git -C "$t" rev-parse "$from")" = "$start" ] || fail "loop: '$f' committed on the start branch. fix: work on satchel/loop-*"
+  }
+  rounds() { git -C "$t" rev-list --count "$start..HEAD"; }
+  lp good 0; [ "$(rounds)" = 3 ] || fail "loop: expected 3 commits (2 tasks, 1 review), got $(rounds). fix: check commit()"
+  lp rework 0; [ -e "$t/fixed" ] || fail "loop: a review finding was not worked on. fix: check the review branch"
+  lp flaky 0; grep -q 'verify.sh fails' "$tmp/lp" || fail "loop: a failed check was not fed back. fix: pass \$note to the next round"
+  lp broken 2; [ "$(rounds)" = 0 ] || fail "loop: committed work that fails verify.sh. fix: commit only when note is empty"
+  lp lazy 2; lp tamper 2; lp block 3; lp limit 4 --max 1
+  lp secret 2; [ "$(rounds)" = 0 ] || fail "loop: committed a .env file. fix: check commit()"
+  # the Stop gate: silent without changes, sends a failure back twice, then lets go until something changes
+  t=$tmp/loop-good; gt() { (cd "$t" && echo '{}' | sh .satchel/loop.sh gate) >/dev/null 2>&1; echo $?; }
+  a=$(gt); echo bad > "$t/state"; a="$a $(gt) $(gt) $(gt) $(gt)"; echo good > "$t/state"; echo 1 > "$t/new"; a="$a $(gt)"
+  [ "$a" = "0 2 2 0 0 0" ] || fail "loop: gate exits were $a, not 0 2 2 0 0 0. fix: check gate()"
+  { [ -f "$t/.gitignore" ] && grep -q '"Stop"' "$t/.claude/settings.json" && grep -q '"Stop"' "$t/.codex/hooks.json"; } ||
+    fail "install: no .gitignore or Stop hook in a new project. fix: check install.sh and sync.sh"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; [json.load(open(p)) for p in sys.argv[1:]]' "$t/.claude/settings.json" "$t/.codex/hooks.json" ||
+      fail "sync: a generated hook file is not valid JSON. fix: check the quoting in sync.sh"
+  fi
   grep 'fail "' check.sh | grep -qv 'fix:' && fail "a check.sh failure message lacks its next step. fix: end it with fix:"
 fi
 
 if [ "$KIT" = 1 ]; then # hard limits apply to the kit itself, not to a target repo
   # shellcheck disable=SC2012,SC2086 # $1 is a glob that must expand; it only counts the kit's own names
   c() { ls -d $1 2>/dev/null | wc -l | tr -d ' '; }
-  [ "$skills" -le 10 ] || fail "more than 10 hand-written skills ($skills). fix: merge or remove one"
+  [ "$skills" -le 11 ] || fail "more than 11 hand-written skills ($skills). fix: merge or remove one"
   [ "$agents" -le 15 ] || fail "more than 15 agents ($agents). fix: merge or remove one"
   [ "$(c 'hooks/*')" -le 1 ] || fail "more than 1 hook. fix: add the rule to the existing hook"
-  [ "$(c '*.sh')" -le 3 ] || fail "more than 3 root scripts. fix: fold it into an existing script"
+  [ "$(c '*.sh')" -le 4 ] || fail "more than 4 root scripts. fix: fold it into an existing script"
 fi
 
 # simple secret scan (patterns only; not a substitute for a real scanner)
@@ -272,7 +342,8 @@ hits=$(grep -rEIl --exclude=check.sh --exclude-dir=.git -e "$pat" AGENTS.md READ
 [ -z "$hits" ] || fail "possible secret in: $hits. fix: remove it and rotate the key if it is real"
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "$HOOKS"/*.sh "$@" >/dev/null 2>&1 || shellcheck "$HOOKS"/*.sh "$@" || fail "shellcheck reported issues. fix: correct the lines listed above"
+  [ "$KIT" = 1 ] || set -- .satchel/sync.sh .satchel/check.sh .satchel/loop.sh # not verify.sh, which is the repo's own
+  shellcheck "$HOOKS/block-destructive.sh" "$@" >/dev/null 2>&1 || shellcheck "$HOOKS/block-destructive.sh" "$@" || fail "shellcheck reported issues. fix: correct the lines listed above"
 else
   echo "note: shellcheck not installed; skipped"
 fi

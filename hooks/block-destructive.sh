@@ -57,4 +57,23 @@ run "rm +(-[A-Za-z-]+ +)*(-[A-Za-z]*[rR][A-Za-z]*|--recursive) +([^ ;&|\"'\\\\]+
 run "(curl|wget) $u*(\\|$u+)*\\| *(sudo +)?(/usr/bin/|/bin/)?(ba|z|da)?sh$end" && deny "piping a download into a shell"
 run "((cat|less|more|head|tail|grep|awk|sed|cp|scp|base64|xxd|od|strings|source) +$u*|$u*< *)([^ ;&|\"'<>\\\\]*|(\\\\\"|')[^\"'\\\\]*/)\\.aws/credentials([ ;&|()<>'\`*?{\"\\\\]|\$)" && deny "reading AWS credentials"
 
+# 6. losing work, skipping checks, or destroying infrastructure
+g='git +(-C +[^ ]+ +)?'; w="([^ ;&|\"'\\\\]+ +)*" # w: any plain words
+run "$g(reset +$w--hard|clean +$w(-[A-Za-z]*f[A-Za-z]*|--force)|(checkout|restore) +$w\\.)$end" && deny "discarding uncommitted work"
+fp='(-f|--force[a-z-]*)'; fl='( +-[^ ;&|"]+)*'
+run "${g}push($fl +$fp$fl( +[A-Za-z0-9_.][^ ;&|\"]*)?|$fl +[A-Za-z0-9_.][^ ;&|\"]*$fl +$fp$fl) *([;&|)\"\\]|\$)" && deny "force-push without a named branch"
+run "$g(commit|push) $u*--no-verify$end" && deny "skipping git hooks"
+run "rm +(-[A-Za-z-]+ +)+([^ ;&|\"']*/)?\\.git/?$end" && deny "deleting the git history"
+run "(terraform|tofu) +$w(destroy|apply +$w-auto-approve)$end" && deny "changing live infrastructure without a review"
+run "${g}add +$w([^ ;&|\"']*/)?\\.env(\\.(local|production|prod|development|dev|staging))?$end" && deny "committing a .env file"
+
+# 7. the guard itself, always; in an unattended loop also the checks, the settings and publishing
+p='\.satchel/block-destructive\.sh'
+[ -z "${SATCHEL_LOOP:-}" ] || p='(\.satchel/[a-z-]+\.sh|\.claude/settings(\.local)?\.json|\.(codex|agents)/hooks\.json)'
+has "(\"[A-Za-z_]*([Pp]ath|[Ff]ile)\\\\?\" *: *\\\\?\"|(Add|Update|Delete) File: )[^\" ]*$p" && ! has '"tool_name" *: *"(Read|Grep|Glob)"' &&
+  deny "changing satchel's own guard files"
+run "((rm|mv|cp|tee|chmod|ln|sed +-i) +$u*|$u*> *)$p" && deny "changing satchel's own guard files"
+[ -z "${SATCHEL_LOOP:-}" ] || ! run "(${g}push|gh +(pr|release|repo) +(create|merge|delete)|(npm|pnpm|yarn|cargo) +publish)$end" ||
+  deny "publishing from an unattended loop"
+
 exit 0

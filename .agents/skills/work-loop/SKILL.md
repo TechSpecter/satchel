@@ -19,6 +19,11 @@ description: Use to plan work that runs in a loop until it is verified, attended
 ## Process
 **Prepare (with the user).**
 1. Write `plan.md`. Each task fits one session, is ordered by dependency and has its own check. The first task of a new project is a running skeleton with one passing test.
+
+   Before replacing a finished `plan.md`, confirm that its lasting decisions, known limits and how the system works reached the project's docs; git history keeps the old plan. If its latest version is not committed (untracked, ignored or changed), ask before replacing it.
+
+   When the plan makes a lasting decision, adds or removes a known limit, or changes how the system works, its last task copies the lasting decisions, known limits and how the system works into the project's existing docs or ADR folder (`docs/design.md` if there is none) and links them from the README, with its own `Accept:` check. Also add to `Done when`: "The project's docs match the final code, the lasting decisions and the known limits." In a repo the user only studies, skip the copying and that line.
+
 2. Write `.satchel/verify.sh`: the repo's real test, lint and build commands, `set -e`, no network, exit non-zero on failure. Run it and show the output. For an empty repo, agree the stack and create the skeleton first.
 3. Get approval for both. The user commits, then runs `sh .satchel/loop.sh`. Never start the loop yourself.
 

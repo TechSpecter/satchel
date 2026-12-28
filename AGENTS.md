@@ -24,7 +24,7 @@ Satchel's own files (`.agents/`, `.satchel/`, `.claude/`, `.codex/`, `.opencode/
 - Read narrowly: search first, then open the lines you need. Never load generated files, lock files or whole logs; filter command output (`tail`, `grep`, counts).
 - Send wide searches, long reads and reviews to subagents. Ask for conclusions with `path:line`, not file contents.
 - Load a skill or role file only when its row applies, and only once. Do not re-read files that have not changed.
-- Put anything worth keeping in `docs/satchel/` and refer to it by path. When a task is finished and the next is unrelated, update `progress.md` and suggest a fresh session.
+- `docs/satchel/` holds working notes (plans, progress, reviews, role reports, diagrams). Lasting decisions, known limits and how the system works belong in the project's own docs. Refer to notes by path. When a task is finished and the next is unrelated, update `progress.md` and suggest a fresh session.
 - When compacting, keep: the goal, the current task, decisions, files changed, and failing checks with their exact error.
 
 ## Rules

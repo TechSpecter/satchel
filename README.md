@@ -134,7 +134,7 @@ A leftover hook entry points to a script that no longer exists.
 
 ## Notes and project docs
 
-`docs/satchel/` holds the agent's working notes. The installer doesn't create it; it appears the first time the agent saves something there. `AGENTS.md` ("Protect the context window") says what belongs there and what belongs in your project's own docs. When a plan makes lasting decisions, its last task copies them, with known limits and how the system works, into your docs, so you approve that step with the plan.
+`docs/satchel/` holds the agent's working notes. The installer doesn't create it; it appears the first time the agent saves something there. `AGENTS.md` ("Protect the context window") says what belongs there and what belongs in your project's own docs. When the plan makes a lasting decision, adds or removes a known limit, or changes how the system works, its last task copies the lasting decisions, known limits and how the system works into your docs, so you approve that step with the plan.
 
 Commit `docs/satchel/` in a project you develop: git history keeps old plans. In a repo you only study, answer `y` when install offers to hide satchel, and the notes stay out of git.
 

@@ -9,7 +9,7 @@ You don't have to name roles or skills. `AGENTS.md` tells the agent to match eac
 ## Install
 
 ```sh
-git clone <this repo> ~/Code/satchel           # once
+git clone https://github.com/TechSpecter/satchel.git ~/Code/satchel  # once
 sh ~/Code/satchel/install.sh                  # asks for the target path
 sh ~/Code/satchel/install.sh ~/Code/some-repo # or pass the path
 ```
